@@ -1,4 +1,5 @@
 use crate::output::{CharacterChunk, SixelImageChunk};
+use crate::panes::kitty::{KittyImageChunk, ApcPreScanner, ApcScanEvent};
 use crate::panes::sixel::SixelImageStore;
 use crate::panes::LinkHandler;
 use crate::panes::{
@@ -124,6 +125,7 @@ pub struct TerminalPane {
     pub active_at: Instant,
     pub style: Style,
     vte_parser: vte::Parser,
+    apc_pre_scanner: ApcPreScanner,
     selection_scrolled_at: time::Instant,
     content_offset: Offset,
     pane_title: String,
@@ -193,8 +195,21 @@ impl Pane for TerminalPane {
     }
     fn handle_pty_bytes(&mut self, bytes: VteBytes) {
         self.set_should_render(true);
-        for &byte in &bytes {
-            self.vte_parser.advance(&mut self.grid, byte);
+        // Pre-scan for KGP (Kitty Graphics Protocol) APC sequences before VTE parsing,
+        // since VTE's SosPmApcString state ignores all APC content.
+        // Events are interleaved to preserve cursor position ordering.
+        let events = self.apc_pre_scanner.scan(&bytes);
+        for event in events {
+            match event {
+                ApcScanEvent::Passthrough(passthrough) => {
+                    for &byte in &passthrough {
+                        self.vte_parser.advance(&mut self.grid, byte);
+                    }
+                },
+                ApcScanEvent::KittyPayload(payload) => {
+                    self.grid.handle_kitty_graphics_payload(payload);
+                },
+            }
         }
     }
     fn cursor_coordinates(&self, _client_id: Option<ClientId>) -> Option<(usize, usize)> {
@@ -310,7 +325,7 @@ impl Pane for TerminalPane {
     fn render(
         &mut self,
         _client_id: Option<ClientId>,
-    ) -> Result<Option<(Vec<CharacterChunk>, Option<String>, Vec<SixelImageChunk>)>> {
+    ) -> Result<Option<(Vec<CharacterChunk>, Option<String>, Vec<SixelImageChunk>, Vec<KittyImageChunk>)>> {
         if self.should_render() {
             let content_x = self.get_content_x();
             let content_y = self.get_content_y();
@@ -974,6 +989,7 @@ impl TerminalPane {
             geom: position_and_size,
             geom_override: None,
             vte_parser: vte::Parser::new(),
+            apc_pre_scanner: ApcPreScanner::new(),
             active_at: Instant::now(),
             style,
             selection_scrolled_at: time::Instant::now(),

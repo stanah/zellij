@@ -4,6 +4,7 @@ use crate::panes::Row;
 
 use crate::panes::Selection;
 use crate::{
+    panes::kitty::KittyImageChunk,
     panes::sixel::SixelImageStore,
     panes::terminal_character::{AnsiCode, CharacterStyles},
     panes::{LinkHandler, PaneId, TerminalCharacter, DEFAULT_STYLES, EMPTY_TERMINAL_CHARACTER},
@@ -148,6 +149,7 @@ fn serialize_chunks_with_newlines(
 fn serialize_chunks(
     character_chunks: Vec<CharacterChunk>,
     sixel_chunks: Option<&Vec<SixelImageChunk>>,
+    kitty_chunks: Option<&Vec<KittyImageChunk>>,
     link_handler: Option<&mut Rc<RefCell<LinkHandler>>>,
     sixel_image_store: Option<&mut SixelImageStore>,
     styled_underlines: bool,
@@ -241,6 +243,33 @@ fn serialize_chunks(
         vte_output.push_str(sixel_vte);
         vte_output.push_str(restore_cursor_position);
     }
+    // Kitty Graphics Protocol image chunks
+    if let Some(kitty_chunks) = kitty_chunks {
+        if !kitty_chunks.is_empty() {
+            let save_cursor_position = "\u{1b}[s";
+            let restore_cursor_position = "\u{1b}[u";
+            vte_output.push_str(save_cursor_position);
+            for kitty_chunk in kitty_chunks {
+                // Skip chunks outside size bounds
+                if let Some(size) = max_size {
+                    if kitty_chunk.cell_y >= size.rows || kitty_chunk.cell_x >= size.cols {
+                        continue;
+                    }
+                }
+                // Move cursor to image position
+                vte_goto_instruction(kitty_chunk.cell_x, kitty_chunk.cell_y, &mut vte_output)
+                    .with_context(err_context)?;
+                // Emit KGP APC sequence: ESC _ G <payload> ESC \
+                vte_output.push_str("\x1b_G");
+                // Safety: KGP payloads are ASCII key=value pairs + base64 data
+                if let Ok(payload_str) = std::str::from_utf8(&kitty_chunk.apc_payload) {
+                    vte_output.push_str(payload_str);
+                }
+                vte_output.push_str("\x1b\\");
+            }
+            vte_output.push_str(restore_cursor_position);
+        }
+    }
     Ok(vte_output)
 }
 
@@ -301,6 +330,7 @@ pub struct Output {
     post_vte_instructions: HashMap<ClientId, Vec<String>>,
     client_character_chunks: HashMap<ClientId, Vec<CharacterChunk>>,
     sixel_chunks: HashMap<ClientId, Vec<SixelImageChunk>>,
+    kitty_chunks: HashMap<ClientId, Vec<KittyImageChunk>>,
     link_handler: Option<Rc<RefCell<LinkHandler>>>,
     sixel_image_store: Rc<RefCell<SixelImageStore>>,
     character_cell_size: Rc<RefCell<Option<SizeInPixels>>>,
@@ -461,6 +491,36 @@ impl Output {
             }
         }
     }
+    pub fn add_kitty_image_chunks_to_client(
+        &mut self,
+        client_id: ClientId,
+        kitty_image_chunks: Vec<KittyImageChunk>,
+        z_index: Option<usize>,
+    ) {
+        let chunks = if let Some(floating_panes_stack) = &self.floating_panes_stack {
+            floating_panes_stack.visible_kitty_image_chunks(kitty_image_chunks, z_index)
+        } else {
+            kitty_image_chunks
+        };
+        let entry = self.kitty_chunks.entry(client_id).or_insert_with(Vec::new);
+        entry.extend(chunks);
+    }
+    pub fn add_kitty_image_chunks_to_multiple_clients(
+        &mut self,
+        kitty_image_chunks: Vec<KittyImageChunk>,
+        client_ids: impl Iterator<Item = ClientId>,
+        z_index: Option<usize>,
+    ) {
+        let chunks = if let Some(floating_panes_stack) = &self.floating_panes_stack {
+            floating_panes_stack.visible_kitty_image_chunks(kitty_image_chunks, z_index)
+        } else {
+            kitty_image_chunks
+        };
+        for client_id in client_ids {
+            let entry = self.kitty_chunks.entry(client_id).or_insert_with(Vec::new);
+            entry.extend(chunks.clone());
+        }
+    }
     pub fn serialize(&mut self) -> Result<HashMap<ClientId, String>> {
         let err_context = || "failed to serialize output to clients".to_string();
 
@@ -483,6 +543,7 @@ impl Output {
                 &serialize_chunks(
                     client_character_chunks,
                     self.sixel_chunks.get(&client_id),
+                    self.kitty_chunks.get(&client_id),
                     self.link_handler.as_mut(),
                     Some(&mut self.sixel_image_store.borrow_mut()),
                     self.styled_underlines,
@@ -551,6 +612,7 @@ impl Output {
                 &serialize_chunks(
                     client_character_chunks,
                     self.sixel_chunks.get(&client_id),
+                    self.kitty_chunks.get(&client_id),
                     self.link_handler.as_mut(),
                     Some(&mut self.sixel_image_store.borrow_mut()),
                     self.styled_underlines,
@@ -589,11 +651,13 @@ impl Output {
             || !self.post_vte_instructions.is_empty()
             || self.client_character_chunks.values().any(|c| !c.is_empty())
             || self.sixel_chunks.values().any(|c| !c.is_empty())
+            || self.kitty_chunks.values().any(|c| !c.is_empty())
     }
     pub fn has_rendered_assets(&self) -> bool {
         // pre_vte and post_vte are not considered rendered assets as they should not be visible
         self.client_character_chunks.values().any(|c| !c.is_empty())
             || self.sixel_chunks.values().any(|c| !c.is_empty())
+            || self.kitty_chunks.values().any(|c| !c.is_empty())
     }
     pub fn cursor_is_visible(
         &mut self,
@@ -673,6 +737,32 @@ impl FloatingPanesStack {
             }
         }
         Ok(visible_chunks)
+    }
+    pub fn visible_kitty_image_chunks(
+        &self,
+        kitty_image_chunks: Vec<KittyImageChunk>,
+        z_index: Option<usize>,
+    ) -> Vec<KittyImageChunk> {
+        let z_index = z_index.unwrap_or(0);
+        let panes_to_check = self.layers.iter().skip(z_index);
+        let mut visible = kitty_image_chunks;
+        for pane_geom in panes_to_check {
+            let pane_top = pane_geom.y;
+            let pane_left = pane_geom.x;
+            let pane_bottom = pane_geom.y + pane_geom.rows.as_usize().saturating_sub(1);
+            let pane_right = pane_geom.x + pane_geom.cols.as_usize().saturating_sub(1);
+            visible.retain(|chunk| {
+                let chunk_x = chunk.cell_x;
+                let chunk_y = chunk.cell_y;
+                // v1: if the chunk origin cell is inside the floating pane, hide it entirely
+                let covered = chunk_y >= pane_top
+                    && chunk_y <= pane_bottom
+                    && chunk_x >= pane_left
+                    && chunk_x <= pane_right;
+                !covered
+            });
+        }
+        visible
     }
     pub fn visible_sixel_image_chunks(
         &self,

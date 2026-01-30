@@ -1,3 +1,4 @@
+use super::kitty::{KittyImageChunk, KittyImageGrid};
 use super::sixel::{PixelRect, SixelGrid, SixelImageStore};
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -329,6 +330,7 @@ pub struct Grid {
     title_stack: Vec<String>,
     character_cell_size: Rc<RefCell<Option<SizeInPixels>>>,
     sixel_grid: SixelGrid,
+    pub kitty_image_grid: KittyImageGrid,
     pub changed_colors: Option<[Option<AnsiCode>; 256]>,
     pub should_render: bool,
     pub lock_renders: bool,
@@ -543,6 +545,7 @@ impl Grid {
             character_cell_size,
             search_results: Default::default(),
             sixel_grid,
+            kitty_image_grid: KittyImageGrid::new(),
             pending_clipboard_update: None,
             ui_component_bytes: None,
             style,
@@ -1070,7 +1073,7 @@ impl Grid {
         &mut self,
         x_offset: usize,
         y_offset: usize,
-    ) -> (Vec<CharacterChunk>, Vec<SixelImageChunk>) {
+    ) -> (Vec<CharacterChunk>, Vec<SixelImageChunk>, Vec<KittyImageChunk>) {
         let changed_character_chunks = self.output_buffer.changed_chunks_in_viewport(
             &self.viewport,
             self.width,
@@ -1091,9 +1094,15 @@ impl Grid {
         if let Some(image_ids_to_reap) = self.sixel_grid.drain_image_ids_to_reap() {
             self.sixel_grid.reap_images(image_ids_to_reap);
         }
+        let changed_kitty_image_chunks = self.kitty_image_grid.drain_forward_chunks(
+            self.lines_above.len(),
+            self.height,
+            x_offset,
+            y_offset,
+        );
         self.output_buffer.clear();
 
-        (changed_character_chunks, changed_sixel_image_chunks)
+        (changed_character_chunks, changed_sixel_image_chunks, changed_kitty_image_chunks)
     }
     pub fn serialize(&self, scrollback_lines_to_serialize: Option<usize>) -> Option<String> {
         match scrollback_lines_to_serialize {
@@ -1127,13 +1136,13 @@ impl Grid {
         content_x: usize,
         content_y: usize,
         style: &Style,
-    ) -> Result<Option<(Vec<CharacterChunk>, Option<String>, Vec<SixelImageChunk>)>> {
+    ) -> Result<Option<(Vec<CharacterChunk>, Option<String>, Vec<SixelImageChunk>, Vec<KittyImageChunk>)>> {
         if self.lock_renders {
             return Ok(None);
         }
         let mut raw_vte_output = String::new();
 
-        let (mut character_chunks, sixel_image_chunks) = self.read_changes(content_x, content_y);
+        let (mut character_chunks, sixel_image_chunks, kitty_image_chunks) = self.read_changes(content_x, content_y);
         for character_chunk in character_chunks.iter_mut() {
             character_chunk.add_changed_colors(self.changed_colors);
             if self
@@ -1199,6 +1208,7 @@ impl Grid {
             character_chunks,
             Some(raw_vte_output),
             sixel_image_chunks,
+            kitty_image_chunks,
         )));
     }
     pub fn cursor_coordinates(&self) -> Option<(usize, usize)> {
@@ -2107,6 +2117,22 @@ impl Grid {
                 self.render_full_viewport(); // TODO: this could be optimized if it's a performance bottleneck
             }
         }
+    }
+    /// Handle a KGP (Kitty Graphics Protocol) payload extracted by the APC pre-scanner.
+    pub fn handle_kitty_graphics_payload(&mut self, payload: Vec<u8>) {
+        use super::kitty::parse_kgp_payload;
+
+        let cmd = parse_kgp_payload(&payload);
+        let cursor_y_from_scrollback_top = self.lines_above.len() + self.cursor.y;
+        if let Some(response) = self.kitty_image_grid.handle_command(
+            cmd,
+            &payload,
+            self.cursor.x,
+            cursor_y_from_scrollback_top,
+        ) {
+            self.pending_messages_to_pty.push(response);
+        }
+        self.mark_for_rerender();
     }
     fn mouse_buttons_value_x10(&self, event: &MouseEvent) -> u8 {
         let mut value = 35; // Default to no buttons down.
