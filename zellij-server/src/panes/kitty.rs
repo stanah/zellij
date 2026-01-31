@@ -364,6 +364,12 @@ impl KittyImageGrid {
                             (&resolved_cmd, resolved_payload.as_slice())
                         },
                         None => {
+                            log::error!(
+                                "KGP: resolve_medium failed for medium={:?} i={:?}, data_len={}",
+                                cmd.params.medium.map(|m| m as char),
+                                cmd.params.image_id,
+                                cmd.data.len(),
+                            );
                             return Self::build_error_response(
                                 &cmd.params,
                                 "ENOENT:failed to resolve resource",
@@ -391,7 +397,14 @@ impl KittyImageGrid {
                         self.handle_display_proxy(&cmd, cursor_cell_x, cursor_cell_y_from_scrollback_top);
                     },
                 }
-                None
+                // Clients (e.g. kittage) expect an OK response for display commands
+                // when quiet < 1. Unlike delete (a=d), which clients don't read responses for.
+                let quiet = cmd.params.quiet.unwrap_or(0);
+                if quiet < 1 {
+                    Self::build_ok_response(&cmd.params)
+                } else {
+                    None
+                }
             },
             b'd' => {
                 self.handle_delete(&cmd, raw_payload);
@@ -736,7 +749,7 @@ impl KittyImageGrid {
         Self::build_ok_response(&cmd.params)
     }
 
-    /// Build an OK response: ESC_G i=<id>;OK ESC\
+    /// Build an OK response: ESC_G i=<id>,p=<pid>;OK ESC\
     fn build_ok_response(params: &KgpParams) -> Option<Vec<u8>> {
         let mut resp = Vec::new();
         resp.extend_from_slice(b"\x1b_G");
@@ -744,6 +757,9 @@ impl KittyImageGrid {
             resp.extend_from_slice(format!("i={}", id).as_bytes());
         } else if let Some(num) = params.image_number {
             resp.extend_from_slice(format!("I={}", num).as_bytes());
+        }
+        if let Some(pid) = params.placement_id {
+            resp.extend_from_slice(format!(",p={}", pid).as_bytes());
         }
         resp.extend_from_slice(b";OK\x1b\\");
         Some(resp)
@@ -1444,7 +1460,12 @@ mod tests {
         let raw_p = b"a=p,i=40,c=10,r=5";
         let cmd_p = parse_kgp_payload(raw_p);
         let resp = grid.handle_command(cmd_p, raw_p, 2, 8);
-        assert!(resp.is_none()); // a=p doesn't respond
+        // Display (a=p) returns an OK response when quiet < 1
+        assert!(resp.is_some());
+        let resp_bytes = resp.unwrap();
+        let resp_str = std::str::from_utf8(&resp_bytes).unwrap();
+        assert!(resp_str.contains("i=40"));
+        assert!(resp_str.contains("OK"));
 
         assert_eq!(grid.placement_count(), 1);
         // Viewport diff will emit transmit + place

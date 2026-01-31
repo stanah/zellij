@@ -999,6 +999,7 @@ pub(crate) struct Screen {
     render_blocker: RenderBlocker,
     watcher_clients: HashMap<ClientId, WatcherState>,
     followed_client_id: Option<ClientId>,
+    kgp_transfer_in_progress: bool,
 }
 
 impl Screen {
@@ -1087,6 +1088,7 @@ impl Screen {
             render_blocker: RenderBlocker::new(100),
             watcher_clients: HashMap::new(),
             followed_client_id: None,
+            kgp_transfer_in_progress: false,
         }
     }
 
@@ -3845,11 +3847,14 @@ pub(crate) fn screen_thread_main(
     let mut pending_events_waiting_for_client: Vec<ScreenInstruction> = vec![];
     let mut plugin_loading_message_cache = HashMap::new();
     let mut keybind_intercepts = HashMap::new();
+    let mut last_event_time = std::time::Instant::now();
     loop {
+        let recv_start = std::time::Instant::now();
         let (event, mut err_ctx) = screen
             .bus
             .recv()
             .context("failed to receive event on channel")?;
+        let wait_duration = recv_start.elapsed();
         err_ctx.add_call(ContextType::Screen((&event).into()));
         // here we start caching resizes, so that we'll send them in bulk at the end of each event
         // when this cache is Dropped, for more information, see the comments in PtyWriter
@@ -3857,14 +3862,26 @@ pub(crate) fn screen_thread_main(
 
         match event {
             ScreenInstruction::PtyBytes(pid, vte_bytes) => {
+                let vte_len = vte_bytes.len();
+                let t0 = std::time::Instant::now();
                 let all_tabs = screen.get_tabs_mut();
                 for tab in all_tabs.values_mut() {
                     if tab.has_terminal_pid(pid) {
                         tab.handle_pty_bytes(pid, vte_bytes)
                             .context("failed to process pty bytes")?;
+                        screen.kgp_transfer_in_progress = tab.kgp_transfer_in_progress;
                         break;
                     }
                 }
+                let process_duration = t0.elapsed();
+                // Log if processing took >10ms or if we waited >10ms in recv
+                if process_duration.as_millis() > 10 || wait_duration.as_millis() > 10 {
+                    log::debug!(
+                        "KGP TIMING screen: PtyBytes({} bytes) wait={:?} process={:?} since_last={:?}",
+                        vte_len, wait_duration, process_duration, last_event_time.elapsed(),
+                    );
+                }
+                last_event_time = std::time::Instant::now();
                 let _ = screen
                     .bus
                     .senders
@@ -3892,11 +3909,17 @@ pub(crate) fn screen_thread_main(
                 screen.render(None)?;
             },
             ScreenInstruction::RenderToClients => {
-                // render_blocker.can_render() returning true means that either all pending plugins
-                // (only those waiting for a new tab layout to be applied!) have been rendered or
-                // that a 100ms timeout has been reached (more info in the RenderBlocker comment)
-                if screen.render_blocker.can_render() {
+                // Defer rendering during KGP multi-chunk transfers to keep the
+                // screen thread responsive for processing PtyBytes events.
+                if screen.kgp_transfer_in_progress {
+                    log::debug!("KGP TIMING screen: RenderToClients DEFERRED (kgp transfer in progress)");
+                } else if screen.render_blocker.can_render() {
+                    let t0 = std::time::Instant::now();
                     screen.render_to_clients()?;
+                    let render_duration = t0.elapsed();
+                    if render_duration.as_millis() > 10 {
+                        log::debug!("KGP TIMING screen: render_to_clients took {:?}", render_duration);
+                    }
                 } else {
                     screen.render(None)?;
                 }

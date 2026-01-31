@@ -583,6 +583,9 @@ impl Pane for TerminalPane {
         messages
     }
 
+    fn has_pending_kgp_transfer(&self) -> bool {
+        self.grid.kgp_transfer_in_progress
+    }
     fn drain_clipboard_update(&mut self) -> Option<String> {
         self.grid.pending_clipboard_update.take()
     }

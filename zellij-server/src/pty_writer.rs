@@ -42,18 +42,24 @@ pub(crate) fn pty_writer_main(bus: Bus<PtyWriteInstruction>) -> Result<()> {
             PtyWriteInstruction::Write(bytes, terminal_id, should_tcdrain) => {
                 // Log KGP responses (APC sequences starting with ESC_G)
                 if bytes.len() > 2 && bytes[0] == 0x1b && bytes[1] == b'_' {
+                    let t0 = std::time::Instant::now();
+                    os_input
+                        .write_to_tty_stdin(terminal_id, &bytes)
+                        .with_context(err_context)
+                        .non_fatal();
                     log::debug!(
-                        "pty_writer: writing KGP response ({} bytes, tcdrain={}) to terminal {}: {:?}",
+                        "KGP TIMING pty_writer: wrote KGP response ({} bytes) to terminal {} in {:?}: {:?}",
                         bytes.len(),
-                        should_tcdrain,
                         terminal_id,
+                        t0.elapsed(),
                         std::str::from_utf8(&bytes).unwrap_or("<binary>"),
                     );
+                } else {
+                    os_input
+                        .write_to_tty_stdin(terminal_id, &bytes)
+                        .with_context(err_context)
+                        .non_fatal();
                 }
-                os_input
-                    .write_to_tty_stdin(terminal_id, &bytes)
-                    .with_context(err_context)
-                    .non_fatal();
                 if should_tcdrain {
                     os_input
                         .tcdrain(terminal_id)

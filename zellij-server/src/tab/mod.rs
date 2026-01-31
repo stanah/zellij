@@ -277,6 +277,7 @@ pub(crate) struct Tab {
     // is brought online
     web_server_ip: IpAddr,
     web_server_port: u16,
+    pub kgp_transfer_in_progress: bool,
 }
 
 // FIXME: Use a struct that has a pane_type enum, to reduce all of the duplication
@@ -452,6 +453,9 @@ pub trait Pane {
         // TODO: this is only relevant to terminal panes
         // we should probably refactor away from this trait at some point
         vec![]
+    }
+    fn has_pending_kgp_transfer(&self) -> bool {
+        false
     }
     fn drain_clipboard_update(&mut self) -> Option<String> {
         None
@@ -800,6 +804,7 @@ impl Tab {
             connected_clients_in_app,
             web_server_ip,
             web_server_port,
+            kgp_transfer_in_progress: false,
         }
     }
 
@@ -2571,6 +2576,7 @@ impl Tab {
                 .with_context(err_context)?;
             }
             terminal_output.handle_pty_bytes(bytes);
+            self.kgp_transfer_in_progress = terminal_output.has_pending_kgp_transfer();
             let messages_to_pty = terminal_output.drain_messages_to_pty();
             let clipboard_update = terminal_output.drain_clipboard_update();
             for message in messages_to_pty {

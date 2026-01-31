@@ -345,6 +345,7 @@ pub struct Grid {
     pub width: usize,
     pub height: usize,
     pub pending_messages_to_pty: Vec<Vec<u8>>,
+    pub kgp_transfer_in_progress: bool,
     pub selection: Selection,
     pub title: Option<String>,
     pub is_scrolled: bool,
@@ -528,6 +529,7 @@ impl Grid {
             clear_viewport_before_rendering: false,
             active_charset: Default::default(),
             pending_messages_to_pty: vec![],
+            kgp_transfer_in_progress: false,
             terminal_emulator_colors,
             terminal_emulator_color_codes,
             output_buffer: Default::default(),
@@ -2127,6 +2129,8 @@ impl Grid {
         let image_id = cmd.params.image_id;
         let quiet = cmd.params.quiet;
         let more = cmd.params.more;
+        let is_final = more != Some(1);
+        let t0 = if is_final { Some(std::time::Instant::now()) } else { None };
         log::debug!(
             "KGP: received payload ({} bytes) a={:?} i={:?} q={:?} m={:?}: {:?}",
             payload.len(),
@@ -2136,6 +2140,10 @@ impl Grid {
             more,
             std::str::from_utf8(&payload).map(|s| &s[..std::cmp::min(s.len(), 120)]).unwrap_or("<binary>"),
         );
+        // Track multi-chunk transfers: m=1 means more chunks coming, m=0/None means done.
+        // Used to defer rendering during transfers so the screen thread stays responsive.
+        self.kgp_transfer_in_progress = more == Some(1);
+
         let cursor_y_from_scrollback_top = self.lines_above.len() + self.cursor.y;
         if let Some(response) = self.kitty_image_grid.handle_command(
             cmd,
@@ -2143,12 +2151,27 @@ impl Grid {
             self.cursor.x,
             cursor_y_from_scrollback_top,
         ) {
-            log::debug!(
-                "KGP: sending response to PTY ({} bytes): {:?}",
-                response.len(),
-                std::str::from_utf8(&response).unwrap_or("<binary>"),
-            );
+            if let Some(t0) = t0 {
+                log::debug!(
+                    "KGP TIMING: final chunk processed, response generated in {:?} ({} bytes): {:?}",
+                    t0.elapsed(),
+                    response.len(),
+                    std::str::from_utf8(&response).unwrap_or("<binary>"),
+                );
+            }
             self.pending_messages_to_pty.push(response);
+        } else if is_final {
+            if let Some(t0) = t0 {
+                log::debug!(
+                    "KGP TIMING: final chunk processed, NO response generated (a={:?} i={:?} q={:?} m={:?}) in {:?} payload_head={:?}",
+                    action.map(|a| a as char),
+                    image_id,
+                    quiet,
+                    more,
+                    t0.elapsed(),
+                    std::str::from_utf8(&payload[..std::cmp::min(payload.len(), 80)]).unwrap_or("<binary>"),
+                );
+            }
         }
         self.mark_for_rerender();
     }
