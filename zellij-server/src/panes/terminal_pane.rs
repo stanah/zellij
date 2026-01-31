@@ -573,7 +573,14 @@ impl Pane for TerminalPane {
         self.grid.cursor_shape().get_csi_str().to_string()
     }
     fn drain_messages_to_pty(&mut self) -> Vec<Vec<u8>> {
-        self.grid.pending_messages_to_pty.drain(..).collect()
+        let messages: Vec<Vec<u8>> = self.grid.pending_messages_to_pty.drain(..).collect();
+        if !messages.is_empty() {
+            log::error!(
+                "KGP drain_messages_to_pty: draining {} messages",
+                messages.len(),
+            );
+        }
+        messages
     }
 
     fn drain_clipboard_update(&mut self) -> Option<String> {
