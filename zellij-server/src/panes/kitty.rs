@@ -1142,6 +1142,18 @@ impl KittyImageGrid {
         self.outer_state = OuterTerminalState::default();
     }
 
+    /// Queue a delete-all command to be forwarded to the outer terminal.
+    /// Used when leaving alternate screen or closing a pane.
+    pub fn queue_delete_all(&mut self) {
+        self.clear();
+        self.pending_forward.push(KittyImageChunk {
+            cell_x: 0,
+            cell_y: 0,
+            image_id: 0,
+            apc_payload: b"a=d,d=A,q=2".to_vec(),
+        });
+    }
+
     /// Get the number of stored images (for diagnostics/testing).
     pub fn stored_image_count(&self) -> usize {
         self.images.len()

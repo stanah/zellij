@@ -2946,6 +2946,8 @@ impl Perform for Grid {
                                     // outside of the alternate_screen_state struct
                                     self.sixel_grid.reap_images(image_ids_to_reap);
                                 }
+                                // Clean up any KGP images forwarded to the outer terminal
+                                self.kitty_image_grid.queue_delete_all();
                                 alternate_screen_state.apply_contents_to(
                                     &mut self.lines_above,
                                     &mut self.viewport,

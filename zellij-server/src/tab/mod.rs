@@ -278,6 +278,7 @@ pub(crate) struct Tab {
     web_server_ip: IpAddr,
     web_server_port: u16,
     pub kgp_transfer_in_progress: bool,
+    pending_kgp_cleanup_chunks: Vec<KittyImageChunk>,
 }
 
 // FIXME: Use a struct that has a pane_type enum, to reduce all of the duplication
@@ -805,6 +806,7 @@ impl Tab {
             web_server_ip,
             web_server_port,
             kgp_transfer_in_progress: false,
+            pending_kgp_cleanup_chunks: Vec::new(),
         }
     }
 
@@ -3034,6 +3036,17 @@ impl Tab {
                 .with_context(err_context)?;
         }
 
+        // Emit any pending KGP cleanup chunks (e.g. delete-all after pane close)
+        if !self.pending_kgp_cleanup_chunks.is_empty() {
+            let cleanup_chunks: Vec<KittyImageChunk> =
+                self.pending_kgp_cleanup_chunks.drain(..).collect();
+            output.add_kitty_image_chunks_to_multiple_clients(
+                cleanup_chunks,
+                connected_clients.iter().copied(),
+                None,
+            );
+        }
+
         self.render_cursor(output);
         if output.has_rendered_assets() {
             self.hide_cursor_and_clear_display_as_needed(output);
@@ -3625,6 +3638,15 @@ impl Tab {
                 },
             };
         }
+        // Send KGP delete-all to the outer terminal to clean up any forwarded images.
+        // This must happen before the pane is removed so the cleanup chunk gets rendered.
+        self.pending_kgp_cleanup_chunks.push(KittyImageChunk {
+            cell_x: 0,
+            cell_y: 0,
+            image_id: 0,
+            apc_payload: b"a=d,d=A,q=2".to_vec(),
+        });
+
         let closed_pane = if self.floating_panes.panes_contain(&id) {
             let closed_pane = self.floating_panes.remove_pane(id);
             self.floating_panes.move_clients_out_of_pane(id);
