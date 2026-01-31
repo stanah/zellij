@@ -64,13 +64,13 @@ const TESTS: &[TestCase] = &[
     // ── Group 3: tcdrain blocking — likely root cause ─────────────
     TestCase {
         name: "zellij_tcdrain_blocks_response",
-        description: "Writer thread blocked by tcdrain on prior write, delaying APC response",
-        expect_fail: true,
+        description: "Queued writes before APC response (fixed: no tcdrain on responses)",
+        expect_fail: false,
     },
     TestCase {
         name: "zellij_render_write_then_response",
-        description: "Screen render write + tcdrain before APC response (realistic Zellij)",
-        expect_fail: true,
+        description: "Multi-chunk + queued writes before APC response (fixed: no tcdrain)",
+        expect_fail: false,
     },
 ];
 
@@ -523,9 +523,16 @@ fn test_zellij_large_output_before_response() -> Result<String, String> {
 
 // ── Test 9: tcdrain blocks writer thread, delaying APC response ──
 // In Zellij, the pty_writer thread processes writes sequentially.
-// If a prior write (e.g. screen render output) triggers a long tcdrain,
-// the APC response write is queued behind it and delayed.
-// This is the most likely root cause of kittage's "deadline has elapsed".
+// Previously, ALL writes called tcdrain, so a prior large write (e.g.
+// screen render output) could block the writer thread for >1s, delaying
+// the APC response and causing kittage's "deadline has elapsed".
+//
+// With the fix: screen render output does NOT go through pty_writer at all
+// (it goes to the client terminal via stdout). Only user input
+// (write_to_pane_id, tcdrain=true) and KGP responses
+// (write_to_pane_id_without_preprocessing, tcdrain=false) use pty_writer.
+// This test verifies the APC response is delivered promptly even when
+// other writes are queued ahead of it — all without tcdrain.
 
 fn test_zellij_tcdrain_blocks_response() -> Result<String, String> {
     let pc = spawn_child_on_pty("write_final_chunk_then_await")?;
@@ -536,31 +543,33 @@ fn test_zellij_tcdrain_blocks_response() -> Result<String, String> {
     let _n = blocking_read_timeout(master_fd, &mut buf, 2000);
 
     // Simulate Zellij's pty_writer thread with a queue of writes.
-    // The APC response is queued AFTER a large screen render write.
-    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    // Tuple: (bytes, should_tcdrain) — matches the fix in pty_writer.rs
+    let (tx, rx) = mpsc::channel::<(Vec<u8>, bool)>();
 
     let writer_handle = std::thread::spawn(move || {
         // Process writes sequentially (like Zellij's pty_writer_main loop)
-        while let Ok(data) = rx.recv_timeout(Duration::from_secs(3)) {
+        while let Ok((data, should_tcdrain)) = rx.recv_timeout(Duration::from_secs(3)) {
             let before = std::time::Instant::now();
             write(master_fd, &data).ok();
-            unsafe { libc::tcdrain(master_fd); }
+            if should_tcdrain {
+                unsafe { libc::tcdrain(master_fd); }
+            }
             let elapsed = before.elapsed();
-            eprintln!("    writer: wrote {} bytes, tcdrain took {:?}", data.len(), elapsed);
+            eprintln!("    writer: wrote {} bytes, tcdrain={}, took {:?}", data.len(), should_tcdrain, elapsed);
         }
     });
 
-    // First: Zellij sends a large screen render update (before the APC response)
-    // This is the key insight — in real Zellij, render output goes through
-    // the same writer thread, and tcdrain blocks until it's all transmitted.
-    let render_output = vec![b'X'; 64 * 1024]; // 64KB of screen data
-    tx.send(render_output).map_err(|e| format!("send render: {}", e))?;
+    // In the fixed Zellij, large screen render output does NOT go through
+    // pty_writer. Simulate a queued write without tcdrain (e.g. another
+    // write_to_pane_id_without_preprocessing call ahead in the queue).
+    let render_output = vec![b'X'; 64 * 1024]; // 64KB of data
+    tx.send((render_output, false)).map_err(|e| format!("send render: {}", e))?;
 
     // Small delay: simulate render cycle processing time
     std::thread::sleep(Duration::from_millis(33));
 
-    // Then: APC response is queued — but writer thread is still blocked on tcdrain!
-    tx.send(APC_OK.to_vec()).map_err(|e| format!("send apc: {}", e))?;
+    // Then: APC response is queued — also skips tcdrain (the fix!)
+    tx.send((APC_OK.to_vec(), false)).map_err(|e| format!("send apc: {}", e))?;
 
     drop(tx); // close channel so writer thread exits after processing
     writer_handle.join().map_err(|_| "writer panic".to_string())?;
@@ -569,33 +578,37 @@ fn test_zellij_tcdrain_blocks_response() -> Result<String, String> {
 }
 
 // ── Test 10: realistic Zellij flow with render writes ────────────
-// Simulates the full realistic scenario:
+// Simulates the full realistic scenario with the tcdrain fix applied:
 // 1. Child sends KGP chunks
 // 2. Zellij reads and processes them
-// 3. Zellij queues render output writes (screen update) to writer thread
-// 4. Zellij queues APC response to writer thread
-// 5. Writer thread processes render writes with tcdrain (blocking)
-// 6. APC response write is delayed until render tcdrain completes
-// 7. If total delay > 1s → kittage times out
+// 3. Zellij queues writes to pty_writer (without tcdrain for non-user-input)
+// 4. Zellij queues APC response to pty_writer (without tcdrain)
+// 5. Writer thread processes all writes quickly (no tcdrain blocking)
+// 6. APC response is delivered within kittage's 1s timeout
+//
+// Key insight: screen render output goes to client terminal (stdout),
+// NOT through pty_writer. Only user input and KGP responses use pty_writer.
 
 fn test_zellij_render_write_then_response() -> Result<String, String> {
     let pc = spawn_child_on_pty("write_three_chunks_then_await")?;
     let master_fd = pc.master_fd;
 
     // Set up writer thread (like Zellij's pty_writer_main)
-    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    // Tuple: (bytes, should_tcdrain) — matches the fix in pty_writer.rs
+    let (tx, rx) = mpsc::channel::<(Vec<u8>, bool)>();
     let writer_handle = std::thread::spawn(move || {
-        while let Ok(data) = rx.recv_timeout(Duration::from_secs(5)) {
+        while let Ok((data, should_tcdrain)) = rx.recv_timeout(Duration::from_secs(5)) {
             let before = std::time::Instant::now();
             write(master_fd, &data).ok();
-            unsafe { libc::tcdrain(master_fd); }
+            if should_tcdrain {
+                unsafe { libc::tcdrain(master_fd); }
+            }
             let elapsed = before.elapsed();
-            eprintln!("    writer: {} bytes, tcdrain {:?}", data.len(), elapsed);
+            eprintln!("    writer: {} bytes, tcdrain={}, took {:?}", data.len(), should_tcdrain, elapsed);
         }
     });
 
     // Read chunks, processing each through simulated Zellij pipeline.
-    // After each chunk parse, Zellij might do a screen render update.
     let mut chunk_count = 0;
     let mut found_final = false;
     let deadline = std::time::Instant::now() + Duration::from_secs(3);
@@ -610,10 +623,11 @@ fn test_zellij_render_write_then_response() -> Result<String, String> {
         let data = &buf[..n as usize];
         eprintln!("    read chunk {}: {} bytes", chunk_count, n);
 
-        // After processing each chunk, Zellij does a screen render.
-        // This generates render output that goes through the writer thread.
-        let render_output = vec![b'Y'; 16 * 1024]; // 16KB per render frame
-        tx.send(render_output).map_err(|e| format!("send render: {}", e))?;
+        // In the fixed Zellij, screen render output does NOT go through
+        // pty_writer. Simulate other writes that may be queued (e.g.
+        // write_to_pane_id_without_preprocessing) — these skip tcdrain.
+        let other_output = vec![b'Y'; 16 * 1024]; // 16KB per frame
+        tx.send((other_output, false)).map_err(|e| format!("send render: {}", e))?;
 
         if scan_for_final_kgp_chunk(data) {
             found_final = true;
@@ -626,10 +640,9 @@ fn test_zellij_render_write_then_response() -> Result<String, String> {
         return Err("never received final KGP chunk".into());
     }
 
-    // Now queue the APC response — but writer thread may still be
-    // processing the render writes from above!
+    // Now queue the APC response — skips tcdrain (the fix!)
     std::thread::sleep(Duration::from_millis(33)); // render cycle
-    tx.send(APC_OK.to_vec()).map_err(|e| format!("send apc: {}", e))?;
+    tx.send((APC_OK.to_vec(), false)).map_err(|e| format!("send apc: {}", e))?;
 
     drop(tx);
     writer_handle.join().map_err(|_| "writer panic".to_string())?;

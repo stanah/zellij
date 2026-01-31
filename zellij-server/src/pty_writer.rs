@@ -8,7 +8,7 @@ use crate::thread_bus::Bus;
 // here anyway, so
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum PtyWriteInstruction {
-    Write(Vec<u8>, u32),
+    Write(Vec<u8>, u32, bool), // bytes, terminal_id, should_tcdrain
     ResizePty(u32, u16, u16, Option<u16>, Option<u16>), // terminal_id, columns, rows, pixel width, pixel height
     StartCachingResizes,
     ApplyCachedResizes,
@@ -39,15 +39,27 @@ pub(crate) fn pty_writer_main(bus: Bus<PtyWriteInstruction>) -> Result<()> {
             .context("no OS input API found")
             .with_context(err_context)?;
         match event {
-            PtyWriteInstruction::Write(bytes, terminal_id) => {
+            PtyWriteInstruction::Write(bytes, terminal_id, should_tcdrain) => {
+                // Log KGP responses (APC sequences starting with ESC_G)
+                if bytes.len() > 2 && bytes[0] == 0x1b && bytes[1] == b'_' {
+                    log::debug!(
+                        "pty_writer: writing KGP response ({} bytes, tcdrain={}) to terminal {}: {:?}",
+                        bytes.len(),
+                        should_tcdrain,
+                        terminal_id,
+                        std::str::from_utf8(&bytes).unwrap_or("<binary>"),
+                    );
+                }
                 os_input
                     .write_to_tty_stdin(terminal_id, &bytes)
                     .with_context(err_context)
                     .non_fatal();
-                os_input
-                    .tcdrain(terminal_id)
-                    .with_context(err_context)
-                    .non_fatal();
+                if should_tcdrain {
+                    os_input
+                        .tcdrain(terminal_id)
+                        .with_context(err_context)
+                        .non_fatal();
+                }
             },
             PtyWriteInstruction::ResizePty(
                 terminal_id,

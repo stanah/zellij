@@ -575,7 +575,7 @@ impl Pane for TerminalPane {
     fn drain_messages_to_pty(&mut self) -> Vec<Vec<u8>> {
         let messages: Vec<Vec<u8>> = self.grid.pending_messages_to_pty.drain(..).collect();
         if !messages.is_empty() {
-            log::error!(
+            log::debug!(
                 "KGP drain_messages_to_pty: draining {} messages",
                 messages.len(),
             );

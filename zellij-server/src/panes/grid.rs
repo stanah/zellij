@@ -2127,7 +2127,7 @@ impl Grid {
         let image_id = cmd.params.image_id;
         let quiet = cmd.params.quiet;
         let more = cmd.params.more;
-        log::error!(
+        log::debug!(
             "KGP: received payload ({} bytes) a={:?} i={:?} q={:?} m={:?}: {:?}",
             payload.len(),
             action.map(|a| a as char),
@@ -2143,7 +2143,7 @@ impl Grid {
             self.cursor.x,
             cursor_y_from_scrollback_top,
         ) {
-            log::error!(
+            log::debug!(
                 "KGP: sending response to PTY ({} bytes): {:?}",
                 response.len(),
                 std::str::from_utf8(&response).unwrap_or("<binary>"),
