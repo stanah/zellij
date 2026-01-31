@@ -973,6 +973,13 @@ impl KittyImageGrid {
         // Always drain any pending forward chunks first (from handle_command)
         let mut chunks = std::mem::take(&mut self.pending_forward);
 
+        // Apply pane screen coordinate offsets to Passthrough chunks
+        // (ProxyTranslate chunks from generate_viewport_diff already have offsets applied)
+        for chunk in &mut chunks {
+            chunk.cell_y = chunk.cell_y.saturating_sub(scrollback_offset) + y_offset;
+            chunk.cell_x = chunk.cell_x + x_offset;
+        }
+
         if self.mode == KgpMode::ProxyTranslate {
             // Generate diff-based viewport chunks
             let viewport_chunks = self.generate_viewport_diff(
