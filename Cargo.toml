@@ -58,6 +58,7 @@ members = [
     "zellij-tile",
     "zellij-tile-utils",
     "xtask",
+    "kgp-pty-test",
     ".",
 ]
 
