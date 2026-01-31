@@ -10206,3 +10206,164 @@ fn cursor_visible_when_pinned_pane_is_focused() {
         "Cursor should be visible when focused on pinned pane that's on top"
     );
 }
+
+// ── KGP (Kitty Graphics Protocol) integration tests ───────────────────────
+
+/// Simulate the exact byte sequence a KGP client (kittage/tdf) sends for a
+/// multi-chunk image transfer and verify the OK response is delivered back
+/// through PtyWriteInstruction::Write.
+///
+/// This reproduces the "deadline has elapsed" error scenario:
+///   1. Client sends: ESC_G a=T,f=100,i=1,q=0,m=1;<data> ESC\   (chunk 1)
+///   2. Client sends: ESC_G m=1;<data> ESC\                       (chunk 2)
+///   3. Client sends: ESC_G m=0;<data> ESC\                       (final chunk)
+///   4. Client expects response: ESC_G i=1;OK ESC\
+#[test]
+fn kgp_multi_chunk_transfer_delivers_response_to_pty() {
+    let size = Size {
+        cols: 80,
+        rows: 24,
+    };
+    let terminal_id: u32 = 1;
+
+    let mut pty_instruction_bus = MockPtyInstructionBus::new();
+    let mut tab = create_new_tab_with_mock_pty_writer(
+        size,
+        ModeInfo::default(),
+        pty_instruction_bus.pty_write_sender(),
+    );
+    pty_instruction_bus.start();
+
+    // Chunk 1: first chunk with full KGP params (a=T, f=100, i=1, q=0, m=1)
+    let chunk1 = b"\x1b_Ga=T,f=100,i=1,q=0,m=1;AAAAAAAAAA\x1b\\";
+    tab.handle_pty_bytes(terminal_id, chunk1.to_vec()).unwrap();
+
+    // Chunk 2: continuation chunk (m=1 only)
+    let chunk2 = b"\x1b_Gm=1;BBBBBBBBBB\x1b\\";
+    tab.handle_pty_bytes(terminal_id, chunk2.to_vec()).unwrap();
+
+    // Chunk 3: final chunk (m=0)
+    let chunk3 = b"\x1b_Gm=0;CCCCCC\x1b\\";
+    tab.handle_pty_bytes(terminal_id, chunk3.to_vec()).unwrap();
+
+    pty_instruction_bus.exit();
+
+    let output = pty_instruction_bus.clone_output();
+    // The response must be exactly one message containing the KGP OK response
+    assert!(
+        !output.is_empty(),
+        "KGP response must be delivered via PtyWriteInstruction::Write, but got no output"
+    );
+    let response = output.last().unwrap();
+    assert!(
+        response.contains("_Gi=1;OK"),
+        "Response must contain KGP OK with image ID. Got: {:?}",
+        output
+    );
+}
+
+/// Single-chunk KGP transfer (no continuation) should also deliver a response.
+#[test]
+fn kgp_single_chunk_transfer_delivers_response_to_pty() {
+    let size = Size {
+        cols: 80,
+        rows: 24,
+    };
+    let terminal_id: u32 = 1;
+
+    let mut pty_instruction_bus = MockPtyInstructionBus::new();
+    let mut tab = create_new_tab_with_mock_pty_writer(
+        size,
+        ModeInfo::default(),
+        pty_instruction_bus.pty_write_sender(),
+    );
+    pty_instruction_bus.start();
+
+    // Single chunk transfer: a=T, f=100, i=42, q=0 (no m= means m=0 implicitly)
+    let chunk = b"\x1b_Ga=T,f=100,i=42,q=0;SGVsbG8=\x1b\\";
+    tab.handle_pty_bytes(terminal_id, chunk.to_vec()).unwrap();
+
+    pty_instruction_bus.exit();
+
+    let output = pty_instruction_bus.clone_output();
+    assert!(
+        !output.is_empty(),
+        "KGP response must be delivered for single-chunk transfer, but got no output"
+    );
+    let response = output.last().unwrap();
+    assert!(
+        response.contains("_Gi=42;OK"),
+        "Response must contain KGP OK with image ID 42. Got: {:?}",
+        output
+    );
+}
+
+/// When q=2 (silent), no response should be delivered.
+#[test]
+fn kgp_silent_transfer_delivers_no_response() {
+    let size = Size {
+        cols: 80,
+        rows: 24,
+    };
+    let terminal_id: u32 = 1;
+
+    let mut pty_instruction_bus = MockPtyInstructionBus::new();
+    let mut tab = create_new_tab_with_mock_pty_writer(
+        size,
+        ModeInfo::default(),
+        pty_instruction_bus.pty_write_sender(),
+    );
+    pty_instruction_bus.start();
+
+    // Single chunk with q=2 (silent - no response expected)
+    let chunk = b"\x1b_Ga=T,f=100,i=10,q=2;AAAA\x1b\\";
+    tab.handle_pty_bytes(terminal_id, chunk.to_vec()).unwrap();
+
+    pty_instruction_bus.exit();
+
+    let output = pty_instruction_bus.clone_output();
+    // Filter for KGP responses (exclude any other PTY messages like cursor reports)
+    let kgp_responses: Vec<&String> = output.iter().filter(|s| s.contains("_G")).collect();
+    assert!(
+        kgp_responses.is_empty(),
+        "Silent transfer (q=2) should produce no KGP response. Got: {:?}",
+        kgp_responses
+    );
+}
+
+/// When q=1 on first chunk, multi-chunk transfer should NOT send OK response
+/// (only errors would be sent).
+#[test]
+fn kgp_errors_only_multi_chunk_delivers_no_ok_response() {
+    let size = Size {
+        cols: 80,
+        rows: 24,
+    };
+    let terminal_id: u32 = 1;
+
+    let mut pty_instruction_bus = MockPtyInstructionBus::new();
+    let mut tab = create_new_tab_with_mock_pty_writer(
+        size,
+        ModeInfo::default(),
+        pty_instruction_bus.pty_write_sender(),
+    );
+    pty_instruction_bus.start();
+
+    // Chunk 1 with q=1 (errors only)
+    let chunk1 = b"\x1b_Ga=T,f=100,i=5,q=1,m=1;AAAA\x1b\\";
+    tab.handle_pty_bytes(terminal_id, chunk1.to_vec()).unwrap();
+
+    // Final chunk (no q= param - should inherit q=1 from first chunk)
+    let chunk2 = b"\x1b_Gm=0;BBBB\x1b\\";
+    tab.handle_pty_bytes(terminal_id, chunk2.to_vec()).unwrap();
+
+    pty_instruction_bus.exit();
+
+    let output = pty_instruction_bus.clone_output();
+    let kgp_responses: Vec<&String> = output.iter().filter(|s| s.contains("_G")).collect();
+    assert!(
+        kgp_responses.is_empty(),
+        "q=1 multi-chunk transfer should not produce OK response. Got: {:?}",
+        kgp_responses
+    );
+}
