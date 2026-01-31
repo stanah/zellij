@@ -64,7 +64,8 @@ impl ApcPreScanner {
                     if byte == b'_' {
                         // APC start - flush passthrough before collecting APC
                         if !passthrough.is_empty() {
-                            events.push(ApcScanEvent::Passthrough(std::mem::take(&mut passthrough)));
+                            events
+                                .push(ApcScanEvent::Passthrough(std::mem::take(&mut passthrough)));
                         }
                         self.state = ApcScanState::ApcFirstByte;
                         self.buffer.clear();
@@ -381,20 +382,34 @@ impl KittyImageGrid {
                 };
                 match self.mode {
                     KgpMode::Passthrough => self.handle_transmit_passthrough(
-                        cmd_ref, payload_ref, cursor_cell_x, cursor_cell_y_from_scrollback_top,
+                        cmd_ref,
+                        payload_ref,
+                        cursor_cell_x,
+                        cursor_cell_y_from_scrollback_top,
                     ),
                     KgpMode::ProxyTranslate => self.handle_transmit_proxy(
-                        cmd_ref, payload_ref, cursor_cell_x, cursor_cell_y_from_scrollback_top,
+                        cmd_ref,
+                        payload_ref,
+                        cursor_cell_x,
+                        cursor_cell_y_from_scrollback_top,
                     ),
                 }
             },
             b'p' => {
                 match self.mode {
                     KgpMode::Passthrough => {
-                        self.forward_payload(raw_payload, cursor_cell_x, cursor_cell_y_from_scrollback_top);
+                        self.forward_payload(
+                            raw_payload,
+                            cursor_cell_x,
+                            cursor_cell_y_from_scrollback_top,
+                        );
                     },
                     KgpMode::ProxyTranslate => {
-                        self.handle_display_proxy(&cmd, cursor_cell_x, cursor_cell_y_from_scrollback_top);
+                        self.handle_display_proxy(
+                            &cmd,
+                            cursor_cell_x,
+                            cursor_cell_y_from_scrollback_top,
+                        );
                     },
                 }
                 // Clients (e.g. kittage) expect an OK response for display commands
@@ -410,12 +425,14 @@ impl KittyImageGrid {
                 self.handle_delete(&cmd, raw_payload);
                 None
             },
-            b'q' => {
-                self.handle_query(&cmd)
-            },
+            b'q' => self.handle_query(&cmd),
             _ => {
                 // Forward other commands (animate, compose, etc.) to outer terminal
-                self.forward_payload(raw_payload, cursor_cell_x, cursor_cell_y_from_scrollback_top);
+                self.forward_payload(
+                    raw_payload,
+                    cursor_cell_x,
+                    cursor_cell_y_from_scrollback_top,
+                );
                 None
             },
         }
@@ -459,7 +476,10 @@ impl KittyImageGrid {
         }
 
         // Final chunk (m=0) or single transfer
-        let first_params = self.pending_transfer_params.take().unwrap_or_else(|| cmd.params.clone());
+        let first_params = self
+            .pending_transfer_params
+            .take()
+            .unwrap_or_else(|| cmd.params.clone());
         let accumulated_base64 = std::mem::take(&mut self.pending_transfer_base64);
         self.pending_transfer_id = None;
 
@@ -483,19 +503,27 @@ impl KittyImageGrid {
                 self.next_auto_placement_id += 1;
                 id
             });
-            self.placements.insert((image_id, placement_id), KittyPlacement {
-                image_id,
-                placement_id,
-                cell_x: cursor_cell_x,
-                cell_y_from_scrollback_top: cursor_cell_y,
-                columns: first_params.columns,
-                rows: first_params.rows,
-                z_index: first_params.z_index.unwrap_or(0),
-            });
+            self.placements.insert(
+                (image_id, placement_id),
+                KittyPlacement {
+                    image_id,
+                    placement_id,
+                    cell_x: cursor_cell_x,
+                    cell_y_from_scrollback_top: cursor_cell_y,
+                    columns: first_params.columns,
+                    rows: first_params.rows,
+                    z_index: first_params.z_index.unwrap_or(0),
+                },
+            );
         }
 
         // Track in known_images too (for passthrough compat)
-        self.known_images.insert(image_id, KittyImageMeta { _image_id: image_id });
+        self.known_images.insert(
+            image_id,
+            KittyImageMeta {
+                _image_id: image_id,
+            },
+        );
 
         // Respond to child process
         let quiet = first_params.quiet.unwrap_or(0);
@@ -527,15 +555,18 @@ impl KittyImageGrid {
             self.next_auto_placement_id += 1;
             id
         });
-        self.placements.insert((image_id, placement_id), KittyPlacement {
-            image_id,
-            placement_id,
-            cell_x: cursor_cell_x,
-            cell_y_from_scrollback_top: cursor_cell_y,
-            columns: cmd.params.columns,
-            rows: cmd.params.rows,
-            z_index: cmd.params.z_index.unwrap_or(0),
-        });
+        self.placements.insert(
+            (image_id, placement_id),
+            KittyPlacement {
+                image_id,
+                placement_id,
+                cell_x: cursor_cell_x,
+                cell_y_from_scrollback_top: cursor_cell_y,
+                columns: cmd.params.columns,
+                rows: cmd.params.rows,
+                z_index: cmd.params.z_index.unwrap_or(0),
+            },
+        );
     }
 
     // ── Passthrough mode methods ────────────────────────────────────────────────
@@ -581,14 +612,19 @@ impl KittyImageGrid {
         // Track that this image exists (for display commands)
         let action = cmd.params.action.unwrap_or(b't');
         if action == b'T' || cmd.params.action.is_none() {
-            self.known_images.insert(image_id, KittyImageMeta {
-                _image_id: image_id,
-            });
+            self.known_images.insert(
+                image_id,
+                KittyImageMeta {
+                    _image_id: image_id,
+                },
+            );
         }
 
         // Respond to the child process for the final chunk.
         // Use quiet from this chunk, or fall back to the first chunk's quiet value.
-        let quiet = cmd.params.quiet
+        let quiet = cmd
+            .params
+            .quiet
             .or(self.pending_transfer_quiet.take())
             .unwrap_or(0);
         if quiet < 1 {
@@ -599,12 +635,7 @@ impl KittyImageGrid {
     }
 
     /// Forward a raw KGP payload to the outer terminal, adding q=2 to suppress responses.
-    fn forward_payload(
-        &mut self,
-        raw_payload: &[u8],
-        cell_x: usize,
-        cell_y: usize,
-    ) {
+    fn forward_payload(&mut self, raw_payload: &[u8], cell_x: usize, cell_y: usize) {
         let modified = Self::add_quiet_to_payload(raw_payload);
         self.pending_forward.push(KittyImageChunk {
             cell_x,
@@ -687,7 +718,9 @@ impl KittyImageGrid {
                 if let Some(pid) = cmd.params.placement_id {
                     let iid = cmd.params.image_id;
                     self.placements.retain(|&(img_id, plc_id), _| {
-                        if plc_id != pid { return true; }
+                        if plc_id != pid {
+                            return true;
+                        }
                         if let Some(target_iid) = iid {
                             img_id != target_iid
                         } else {
@@ -724,10 +757,7 @@ impl KittyImageGrid {
         // For direct transfers, validate that the base64 data is decodable (if present)
         if medium == b'd' && !cmd.data.is_empty() {
             if base64::decode(&cmd.data).is_err() {
-                return Self::build_error_response(
-                    &cmd.params,
-                    "EBADDATA:invalid base64 data",
-                );
+                return Self::build_error_response(&cmd.params, "EBADDATA:invalid base64 data");
             }
         }
 
@@ -865,11 +895,7 @@ impl KittyImageGrid {
         let c_name = std::ffi::CString::new(name_str).ok()?;
 
         unsafe {
-            let fd = libc::shm_open(
-                c_name.as_ptr(),
-                libc::O_RDONLY,
-                0,
-            );
+            let fd = libc::shm_open(c_name.as_ptr(), libc::O_RDONLY, 0);
             if fd < 0 {
                 return None;
             }
@@ -982,9 +1008,8 @@ impl KittyImageGrid {
 
         if self.mode == KgpMode::ProxyTranslate {
             // Generate diff-based viewport chunks
-            let viewport_chunks = self.generate_viewport_diff(
-                scrollback_offset, viewport_height, x_offset, y_offset,
-            );
+            let viewport_chunks =
+                self.generate_viewport_diff(scrollback_offset, viewport_height, x_offset, y_offset);
             chunks.extend(viewport_chunks);
         }
 
@@ -1018,7 +1043,8 @@ impl KittyImageGrid {
         }
 
         // 1. Delete placements that are no longer visible
-        let prev_keys: Vec<(u32, u32)> = self.outer_state.active_placements.keys().cloned().collect();
+        let prev_keys: Vec<(u32, u32)> =
+            self.outer_state.active_placements.keys().cloned().collect();
         for key in &prev_keys {
             if !currently_visible.contains_key(key) {
                 // Emit delete command for this placement
@@ -1070,14 +1096,17 @@ impl KittyImageGrid {
                     // Chunk the data
                     const CHUNK_SIZE: usize = 4096;
                     if image.raw_base64.len() <= CHUNK_SIZE {
-                        let mut payload = Vec::with_capacity(params_str.len() + 1 + image.raw_base64.len());
+                        let mut payload =
+                            Vec::with_capacity(params_str.len() + 1 + image.raw_base64.len());
                         payload.extend_from_slice(params_str.as_bytes());
                         if !image.raw_base64.is_empty() {
                             payload.push(b';');
                             payload.extend_from_slice(&image.raw_base64);
                         }
                         chunks.push(KittyImageChunk {
-                            cell_x: vx, cell_y: vy, image_id,
+                            cell_x: vx,
+                            cell_y: vy,
+                            image_id,
                             apc_payload: payload,
                         });
                     } else {
@@ -1095,7 +1124,9 @@ impl KittyImageGrid {
                             payload.push(b';');
                             payload.extend_from_slice(chunk);
                             chunks.push(KittyImageChunk {
-                                cell_x: vx, cell_y: vy, image_id,
+                                cell_x: vx,
+                                cell_y: vy,
+                                image_id,
                                 apc_payload: payload,
                             });
                         }
@@ -1204,13 +1235,16 @@ mod tests {
     }
 
     fn collect_payloads(events: &[ApcScanEvent]) -> Vec<Vec<u8>> {
-        events.iter().filter_map(|e| {
-            if let ApcScanEvent::KittyPayload(payload) = e {
-                Some(payload.clone())
-            } else {
-                None
-            }
-        }).collect()
+        events
+            .iter()
+            .filter_map(|e| {
+                if let ApcScanEvent::KittyPayload(payload) = e {
+                    Some(payload.clone())
+                } else {
+                    None
+                }
+            })
+            .collect()
     }
 
     #[test]
@@ -1394,7 +1428,8 @@ mod tests {
         // Viewport diff should emit transmit + place chunks
         let chunks = grid.drain_forward_chunks(0, 24, 0, 0);
         assert!(!chunks.is_empty());
-        let all_payload: String = chunks.iter()
+        let all_payload: String = chunks
+            .iter()
             .map(|c| std::str::from_utf8(&c.apc_payload).unwrap())
             .collect::<Vec<_>>()
             .join("|");
@@ -1438,7 +1473,8 @@ mod tests {
         let chunks = grid.drain_forward_chunks(0, 24, 0, 0);
         assert!(!chunks.is_empty());
         // All base64 data should be present (AAAA + BBBB + CCCC = 12 bytes, fits in one chunk)
-        let all_payload: String = chunks.iter()
+        let all_payload: String = chunks
+            .iter()
             .map(|c| std::str::from_utf8(&c.apc_payload).unwrap())
             .collect::<Vec<_>>()
             .join("|");
@@ -1602,7 +1638,10 @@ mod tests {
 
         // Second render at same viewport - no changes should be emitted
         let chunks2 = grid.drain_forward_chunks(0, 24, 0, 0);
-        assert!(chunks2.is_empty(), "No changes when viewport hasn't changed");
+        assert!(
+            chunks2.is_empty(),
+            "No changes when viewport hasn't changed"
+        );
     }
 
     #[test]
@@ -1628,14 +1667,20 @@ mod tests {
             let s = std::str::from_utf8(&c.apc_payload).unwrap_or("");
             s.contains("a=p") && s.contains("i=73")
         });
-        assert!(has_place, "Image should reappear when scrolled back into view");
+        assert!(
+            has_place,
+            "Image should reappear when scrolled back into view"
+        );
 
         // Should NOT re-transmit data (already transmitted)
         let has_transmit = c3.iter().any(|c| {
             let s = std::str::from_utf8(&c.apc_payload).unwrap_or("");
             s.contains("a=t") && s.contains("i=73")
         });
-        assert!(!has_transmit, "Should not re-transmit already sent image data");
+        assert!(
+            !has_transmit,
+            "Should not re-transmit already sent image data"
+        );
     }
 
     // ── Floating pane occlusion tests ─────────────────────────────────────
@@ -1654,17 +1699,18 @@ mod tests {
             ..Default::default()
         });
 
-        let chunks = vec![
-            KittyImageChunk {
-                cell_x: 10,
-                cell_y: 8,
-                image_id: 1,
-                apc_payload: b"a=p,i=1,q=2".to_vec(),
-            },
-        ];
+        let chunks = vec![KittyImageChunk {
+            cell_x: 10,
+            cell_y: 8,
+            image_id: 1,
+            apc_payload: b"a=p,i=1,q=2".to_vec(),
+        }];
 
         let result = stack.visible_kitty_image_chunks(chunks, None);
-        assert!(result.is_empty(), "Chunk inside floating pane should be hidden");
+        assert!(
+            result.is_empty(),
+            "Chunk inside floating pane should be hidden"
+        );
     }
 
     #[test]
@@ -1681,17 +1727,19 @@ mod tests {
             ..Default::default()
         });
 
-        let chunks = vec![
-            KittyImageChunk {
-                cell_x: 2,
-                cell_y: 2,
-                image_id: 1,
-                apc_payload: b"a=p,i=1,q=2".to_vec(),
-            },
-        ];
+        let chunks = vec![KittyImageChunk {
+            cell_x: 2,
+            cell_y: 2,
+            image_id: 1,
+            apc_payload: b"a=p,i=1,q=2".to_vec(),
+        }];
 
         let result = stack.visible_kitty_image_chunks(chunks, None);
-        assert_eq!(result.len(), 1, "Chunk outside floating pane should remain visible");
+        assert_eq!(
+            result.len(),
+            1,
+            "Chunk outside floating pane should remain visible"
+        );
     }
 
     #[test]
@@ -1717,18 +1765,20 @@ mod tests {
             ..Default::default()
         });
 
-        let chunks = vec![
-            KittyImageChunk {
-                cell_x: 5,
-                cell_y: 5,
-                image_id: 1,
-                apc_payload: b"a=p,i=1,q=2".to_vec(),
-            },
-        ];
+        let chunks = vec![KittyImageChunk {
+            cell_x: 5,
+            cell_y: 5,
+            image_id: 1,
+            apc_payload: b"a=p,i=1,q=2".to_vec(),
+        }];
 
         // z_index=1 means skip layer 0, only check layer 1
         let result = stack.visible_kitty_image_chunks(chunks, Some(1));
-        assert_eq!(result.len(), 1, "Chunk should be visible because layer 0 is skipped");
+        assert_eq!(
+            result.len(),
+            1,
+            "Chunk should be visible because layer 0 is skipped"
+        );
     }
 
     // ── Resource resolution tests ─────────────────────────────────────────
@@ -1791,7 +1841,10 @@ mod tests {
         assert!(resp_str.contains("OK"), "Expected OK, got: {}", resp_str);
 
         // Temp file should be deleted
-        assert!(!file_path.exists(), "Temp file should be deleted after t=t transfer");
+        assert!(
+            !file_path.exists(),
+            "Temp file should be deleted after t=t transfer"
+        );
     }
 
     #[test]
@@ -1807,7 +1860,11 @@ mod tests {
         assert!(resp.is_some());
         let resp_bytes = resp.unwrap();
         let resp_str = std::str::from_utf8(&resp_bytes).unwrap();
-        assert!(resp_str.contains("ENOENT"), "Expected ENOENT error, got: {}", resp_str);
+        assert!(
+            resp_str.contains("ENOENT"),
+            "Expected ENOENT error, got: {}",
+            resp_str
+        );
     }
 
     #[test]
@@ -1834,14 +1891,22 @@ mod tests {
         assert!(resp.is_some());
         let resp_bytes = resp.unwrap();
         let resp_str = std::str::from_utf8(&resp_bytes).unwrap();
-        assert!(resp_str.contains("OK"), "Passthrough mode should also resolve file: {}", resp_str);
+        assert!(
+            resp_str.contains("OK"),
+            "Passthrough mode should also resolve file: {}",
+            resp_str
+        );
 
         // Should have forwarded chunks with resolved base64 data (not the file path)
         let chunks = grid.drain_forward_chunks(0, 24, 0, 0);
         assert!(!chunks.is_empty());
         let payload_str = std::str::from_utf8(&chunks[0].apc_payload).unwrap();
         // The forwarded payload should contain t=d (converted from t=f)
-        assert!(payload_str.contains("t=d"), "Forward payload should be t=d: {}", payload_str);
+        assert!(
+            payload_str.contains("t=d"),
+            "Forward payload should be t=d: {}",
+            payload_str
+        );
 
         let _ = std::fs::remove_file(&file_path);
     }
@@ -1859,12 +1924,28 @@ mod tests {
         assert!(resp.is_some());
         let resp_bytes = resp.unwrap();
         let resp_str = std::str::from_utf8(&resp_bytes).unwrap();
-        assert!(resp_str.contains("i=31"), "Response should echo image id: {}", resp_str);
-        assert!(resp_str.contains("OK"), "Response should be OK: {}", resp_str);
+        assert!(
+            resp_str.contains("i=31"),
+            "Response should echo image id: {}",
+            resp_str
+        );
+        assert!(
+            resp_str.contains("OK"),
+            "Response should be OK: {}",
+            resp_str
+        );
 
         // Query should NOT store the image
-        assert_eq!(grid.stored_image_count(), 0, "Query should not store images");
-        assert_eq!(grid.placement_count(), 0, "Query should not create placements");
+        assert_eq!(
+            grid.stored_image_count(),
+            0,
+            "Query should not store images"
+        );
+        assert_eq!(
+            grid.placement_count(),
+            0,
+            "Query should not create placements"
+        );
     }
 
     #[test]
@@ -1879,9 +1960,21 @@ mod tests {
         let resp_bytes = resp.unwrap();
         let resp_str = std::str::from_utf8(&resp_bytes).unwrap();
         // Should assign a new image id and include both i= and I=
-        assert!(resp_str.contains("i="), "Response should include assigned i=: {}", resp_str);
-        assert!(resp_str.contains("I=42"), "Response should echo I=42: {}", resp_str);
-        assert!(resp_str.contains("OK"), "Response should be OK: {}", resp_str);
+        assert!(
+            resp_str.contains("i="),
+            "Response should include assigned i=: {}",
+            resp_str
+        );
+        assert!(
+            resp_str.contains("I=42"),
+            "Response should echo I=42: {}",
+            resp_str
+        );
+        assert!(
+            resp_str.contains("OK"),
+            "Response should be OK: {}",
+            resp_str
+        );
     }
 
     #[test]
@@ -1895,7 +1988,11 @@ mod tests {
         assert!(resp.is_some());
         let resp_bytes = resp.unwrap();
         let resp_str = std::str::from_utf8(&resp_bytes).unwrap();
-        assert!(resp_str.contains("EBADDATA"), "Should return EBADDATA: {}", resp_str);
+        assert!(
+            resp_str.contains("EBADDATA"),
+            "Should return EBADDATA: {}",
+            resp_str
+        );
     }
 
     #[test]
@@ -1911,7 +2008,11 @@ mod tests {
         assert!(resp.is_some());
         let resp_bytes = resp.unwrap();
         let resp_str = std::str::from_utf8(&resp_bytes).unwrap();
-        assert!(resp_str.contains("ENOENT"), "Should return ENOENT for missing file: {}", resp_str);
+        assert!(
+            resp_str.contains("ENOENT"),
+            "Should return ENOENT for missing file: {}",
+            resp_str
+        );
     }
 
     #[test]
@@ -1925,8 +2026,16 @@ mod tests {
         assert!(resp.is_some());
         let resp_bytes = resp.unwrap();
         let resp_str = std::str::from_utf8(&resp_bytes).unwrap();
-        assert!(resp_str.contains("i=50"), "Response should echo i=50: {}", resp_str);
-        assert!(resp_str.contains("OK"), "No-data query should be OK: {}", resp_str);
+        assert!(
+            resp_str.contains("i=50"),
+            "Response should echo i=50: {}",
+            resp_str
+        );
+        assert!(
+            resp_str.contains("OK"),
+            "No-data query should be OK: {}",
+            resp_str
+        );
     }
 
     // ── E2E tests: ApcPreScanner → parse → handle_command ──────────────────
@@ -1945,7 +2054,11 @@ mod tests {
         let chunk1_bytes = b"\x1b_Ga=T,f=100,s=64,v=64,i=1,q=0,m=1;AAAAAAAAAA\x1b\\";
         let events1 = scanner.scan(chunk1_bytes);
         let payloads1 = collect_payloads(&events1);
-        assert_eq!(payloads1.len(), 1, "Should extract one KGP payload from chunk 1");
+        assert_eq!(
+            payloads1.len(),
+            1,
+            "Should extract one KGP payload from chunk 1"
+        );
 
         let cmd1 = parse_kgp_payload(&payloads1[0]);
         assert_eq!(cmd1.params.action, Some(b'T'));
@@ -1953,7 +2066,10 @@ mod tests {
         assert_eq!(cmd1.params.quiet, Some(0));
         assert_eq!(cmd1.params.more, Some(1));
         let resp1 = grid.handle_command(cmd1, &payloads1[0], 0, 0);
-        assert!(resp1.is_none(), "Intermediate chunk should not generate response");
+        assert!(
+            resp1.is_none(),
+            "Intermediate chunk should not generate response"
+        );
 
         // Chunk 2: continuation chunk (only m=1)
         let chunk2_bytes = b"\x1b_Gm=1;BBBBBBBBBB\x1b\\";
@@ -1962,12 +2078,24 @@ mod tests {
         assert_eq!(payloads2.len(), 1);
 
         let cmd2 = parse_kgp_payload(&payloads2[0]);
-        assert!(cmd2.params.action.is_none(), "Continuation chunk has no action");
-        assert!(cmd2.params.image_id.is_none(), "Continuation chunk has no image_id");
-        assert!(cmd2.params.quiet.is_none(), "Continuation chunk has no quiet");
+        assert!(
+            cmd2.params.action.is_none(),
+            "Continuation chunk has no action"
+        );
+        assert!(
+            cmd2.params.image_id.is_none(),
+            "Continuation chunk has no image_id"
+        );
+        assert!(
+            cmd2.params.quiet.is_none(),
+            "Continuation chunk has no quiet"
+        );
         assert_eq!(cmd2.params.more, Some(1));
         let resp2 = grid.handle_command(cmd2, &payloads2[0], 0, 0);
-        assert!(resp2.is_none(), "Intermediate chunk should not generate response");
+        assert!(
+            resp2.is_none(),
+            "Intermediate chunk should not generate response"
+        );
 
         // Chunk 3: final chunk (m=0, no other params)
         let chunk3_bytes = b"\x1b_Gm=0;CCCCCC\x1b\\";
@@ -1976,20 +2104,43 @@ mod tests {
         assert_eq!(payloads3.len(), 1);
 
         let cmd3 = parse_kgp_payload(&payloads3[0]);
-        assert!(cmd3.params.action.is_none(), "Final continuation chunk has no action");
-        assert!(cmd3.params.image_id.is_none(), "Final continuation chunk has no image_id");
-        assert!(cmd3.params.quiet.is_none(), "Final continuation chunk has no quiet");
+        assert!(
+            cmd3.params.action.is_none(),
+            "Final continuation chunk has no action"
+        );
+        assert!(
+            cmd3.params.image_id.is_none(),
+            "Final continuation chunk has no image_id"
+        );
+        assert!(
+            cmd3.params.quiet.is_none(),
+            "Final continuation chunk has no quiet"
+        );
         assert_eq!(cmd3.params.more, Some(0));
         let resp3 = grid.handle_command(cmd3, &payloads3[0], 0, 0);
 
         // This is the key assertion: the final chunk MUST produce a response
-        assert!(resp3.is_some(), "Final chunk MUST generate a response for kittage");
+        assert!(
+            resp3.is_some(),
+            "Final chunk MUST generate a response for kittage"
+        );
         let resp_bytes = resp3.unwrap();
         let resp_str = std::str::from_utf8(&resp_bytes).unwrap();
-        assert!(resp_str.starts_with("\x1b_G"), "Response must start with ESC_G");
+        assert!(
+            resp_str.starts_with("\x1b_G"),
+            "Response must start with ESC_G"
+        );
         assert!(resp_str.ends_with("\x1b\\"), "Response must end with ESC\\");
-        assert!(resp_str.contains("i=1"), "Response must contain the image ID: {}", resp_str);
-        assert!(resp_str.contains("OK"), "Response must contain OK: {}", resp_str);
+        assert!(
+            resp_str.contains("i=1"),
+            "Response must contain the image ID: {}",
+            resp_str
+        );
+        assert!(
+            resp_str.contains("OK"),
+            "Response must contain OK: {}",
+            resp_str
+        );
     }
 
     /// Test that when the first chunk specifies q=1 (ErrorsOnly), the final
@@ -2039,7 +2190,10 @@ mod tests {
         let cmd = parse_kgp_payload(&payloads[0]);
         let resp = grid.handle_command(cmd, &payloads[0], 0, 0);
 
-        assert!(resp.is_some(), "Single chunk with q=0 must generate response");
+        assert!(
+            resp.is_some(),
+            "Single chunk with q=0 must generate response"
+        );
         let resp_bytes = resp.unwrap();
         let resp_str = std::str::from_utf8(&resp_bytes).unwrap();
         assert!(resp_str.contains("i=10"));

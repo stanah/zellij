@@ -10220,10 +10220,7 @@ fn cursor_visible_when_pinned_pane_is_focused() {
 ///   4. Client expects response: ESC_G i=1;OK ESC\
 #[test]
 fn kgp_multi_chunk_transfer_delivers_response_to_pty() {
-    let size = Size {
-        cols: 80,
-        rows: 24,
-    };
+    let size = Size { cols: 80, rows: 24 };
     let terminal_id: u32 = 1;
 
     let mut pty_instruction_bus = MockPtyInstructionBus::new();
@@ -10265,10 +10262,7 @@ fn kgp_multi_chunk_transfer_delivers_response_to_pty() {
 /// Single-chunk KGP transfer (no continuation) should also deliver a response.
 #[test]
 fn kgp_single_chunk_transfer_delivers_response_to_pty() {
-    let size = Size {
-        cols: 80,
-        rows: 24,
-    };
+    let size = Size { cols: 80, rows: 24 };
     let terminal_id: u32 = 1;
 
     let mut pty_instruction_bus = MockPtyInstructionBus::new();
@@ -10301,10 +10295,7 @@ fn kgp_single_chunk_transfer_delivers_response_to_pty() {
 /// When q=2 (silent), no response should be delivered.
 #[test]
 fn kgp_silent_transfer_delivers_no_response() {
-    let size = Size {
-        cols: 80,
-        rows: 24,
-    };
+    let size = Size { cols: 80, rows: 24 };
     let terminal_id: u32 = 1;
 
     let mut pty_instruction_bus = MockPtyInstructionBus::new();
@@ -10335,10 +10326,7 @@ fn kgp_silent_transfer_delivers_no_response() {
 /// (only errors would be sent).
 #[test]
 fn kgp_errors_only_multi_chunk_delivers_no_ok_response() {
-    let size = Size {
-        cols: 80,
-        rows: 24,
-    };
+    let size = Size { cols: 80, rows: 24 };
     let terminal_id: u32 = 1;
 
     let mut pty_instruction_bus = MockPtyInstructionBus::new();

@@ -3912,13 +3912,18 @@ pub(crate) fn screen_thread_main(
                 // Defer rendering during KGP multi-chunk transfers to keep the
                 // screen thread responsive for processing PtyBytes events.
                 if screen.kgp_transfer_in_progress {
-                    log::debug!("KGP TIMING screen: RenderToClients DEFERRED (kgp transfer in progress)");
+                    log::debug!(
+                        "KGP TIMING screen: RenderToClients DEFERRED (kgp transfer in progress)"
+                    );
                 } else if screen.render_blocker.can_render() {
                     let t0 = std::time::Instant::now();
                     screen.render_to_clients()?;
                     let render_duration = t0.elapsed();
                     if render_duration.as_millis() > 10 {
-                        log::debug!("KGP TIMING screen: render_to_clients took {:?}", render_duration);
+                        log::debug!(
+                            "KGP TIMING screen: render_to_clients took {:?}",
+                            render_duration
+                        );
                     }
                 } else {
                     screen.render(None)?;

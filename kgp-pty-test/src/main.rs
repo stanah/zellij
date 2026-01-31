@@ -102,7 +102,7 @@ fn main() {
                     println!("    child stderr: {}", output.trim());
                     passed += 1;
                 }
-            }
+            },
             Err(e) => {
                 if test.expect_fail {
                     println!("EXPECTED FAIL");
@@ -113,7 +113,7 @@ fn main() {
                     println!("    error: {}", e);
                     failed += 1;
                 }
-            }
+            },
         }
     }
 
@@ -212,7 +212,7 @@ fn wait_child(mut child: std::process::Child, timeout: Duration) -> Result<Strin
                 } else {
                     return Err(format!("exit {}\n    stderr: {}", status, stderr_out));
                 }
-            }
+            },
             Ok(None) => {
                 if start.elapsed() > timeout {
                     child.kill().ok();
@@ -220,10 +220,14 @@ fn wait_child(mut child: std::process::Child, timeout: Duration) -> Result<Strin
                     if let Some(mut stderr) = child.stderr.take() {
                         stderr.read_to_string(&mut stderr_out).ok();
                     }
-                    return Err(format!("timed out ({}s)\n    stderr: {}", timeout.as_secs(), stderr_out));
+                    return Err(format!(
+                        "timed out ({}s)\n    stderr: {}",
+                        timeout.as_secs(),
+                        stderr_out
+                    ));
                 }
                 std::thread::sleep(Duration::from_millis(50));
-            }
+            },
             Err(e) => return Err(format!("wait: {}", e)),
         }
     }
@@ -346,7 +350,9 @@ fn test_zellij_channel_writer_thread() -> Result<String, String> {
         if let Ok(data) = rx.recv_timeout(Duration::from_secs(2)) {
             write(master_fd, &data).ok();
             // Simulate tcdrain
-            unsafe { libc::tcdrain(master_fd); }
+            unsafe {
+                libc::tcdrain(master_fd);
+            }
         }
     });
 
@@ -354,9 +360,12 @@ fn test_zellij_channel_writer_thread() -> Result<String, String> {
     std::thread::sleep(Duration::from_millis(33));
 
     // Dispatch via channel (like send_to_pty_writer)
-    tx.send(APC_OK.to_vec()).map_err(|e| format!("send: {}", e))?;
+    tx.send(APC_OK.to_vec())
+        .map_err(|e| format!("send: {}", e))?;
 
-    writer_handle.join().map_err(|_| "writer thread panic".to_string())?;
+    writer_handle
+        .join()
+        .map_err(|_| "writer thread panic".to_string())?;
     wait_child(pc.child, Duration::from_secs(3))
 }
 
@@ -382,11 +391,7 @@ fn test_zellij_multi_chunk_full_flow() -> Result<String, String> {
         }
         chunk_count += 1;
         let data = &buf[..n as usize];
-        eprintln!(
-            "    zellij read chunk {}: {} bytes",
-            chunk_count,
-            n
-        );
+        eprintln!("    zellij read chunk {}: {} bytes", chunk_count, n);
 
         if scan_for_final_kgp_chunk(data) {
             found_final = true;
@@ -404,12 +409,17 @@ fn test_zellij_multi_chunk_full_flow() -> Result<String, String> {
     let writer_handle = std::thread::spawn(move || {
         if let Ok(data) = rx.recv_timeout(Duration::from_secs(2)) {
             write(master_fd, &data).ok();
-            unsafe { libc::tcdrain(master_fd); }
+            unsafe {
+                libc::tcdrain(master_fd);
+            }
         }
     });
 
-    tx.send(APC_OK.to_vec()).map_err(|e| format!("send: {}", e))?;
-    writer_handle.join().map_err(|_| "writer panic".to_string())?;
+    tx.send(APC_OK.to_vec())
+        .map_err(|e| format!("send: {}", e))?;
+    writer_handle
+        .join()
+        .map_err(|_| "writer panic".to_string())?;
 
     wait_child(pc.child, Duration::from_secs(3))
 }
@@ -452,11 +462,16 @@ fn test_zellij_response_during_child_write() -> Result<String, String> {
     let writer_handle = std::thread::spawn(move || {
         if let Ok(data) = rx.recv_timeout(Duration::from_secs(2)) {
             write(master_fd, &data).ok();
-            unsafe { libc::tcdrain(master_fd); }
+            unsafe {
+                libc::tcdrain(master_fd);
+            }
         }
     });
-    tx.send(APC_OK.to_vec()).map_err(|e| format!("send: {}", e))?;
-    writer_handle.join().map_err(|_| "writer panic".to_string())?;
+    tx.send(APC_OK.to_vec())
+        .map_err(|e| format!("send: {}", e))?;
+    writer_handle
+        .join()
+        .map_err(|_| "writer panic".to_string())?;
 
     wait_child(pc.child, Duration::from_secs(3))
 }
@@ -474,7 +489,9 @@ fn test_zellij_tcdrain_simulation() -> Result<String, String> {
 
     let before = std::time::Instant::now();
     write(master_fd, APC_OK).map_err(|e| format!("write: {}", e))?;
-    unsafe { libc::tcdrain(master_fd); }
+    unsafe {
+        libc::tcdrain(master_fd);
+    }
     let elapsed = before.elapsed();
     eprintln!("    tcdrain took: {:?}", elapsed);
 
@@ -516,7 +533,9 @@ fn test_zellij_large_output_before_response() -> Result<String, String> {
     // Render cycle + channel + write
     std::thread::sleep(Duration::from_millis(33));
     write(master_fd, APC_OK).map_err(|e| format!("write: {}", e))?;
-    unsafe { libc::tcdrain(master_fd); }
+    unsafe {
+        libc::tcdrain(master_fd);
+    }
 
     wait_child(pc.child, Duration::from_secs(3))
 }
@@ -552,10 +571,17 @@ fn test_zellij_tcdrain_blocks_response() -> Result<String, String> {
             let before = std::time::Instant::now();
             write(master_fd, &data).ok();
             if should_tcdrain {
-                unsafe { libc::tcdrain(master_fd); }
+                unsafe {
+                    libc::tcdrain(master_fd);
+                }
             }
             let elapsed = before.elapsed();
-            eprintln!("    writer: wrote {} bytes, tcdrain={}, took {:?}", data.len(), should_tcdrain, elapsed);
+            eprintln!(
+                "    writer: wrote {} bytes, tcdrain={}, took {:?}",
+                data.len(),
+                should_tcdrain,
+                elapsed
+            );
         }
     });
 
@@ -563,16 +589,20 @@ fn test_zellij_tcdrain_blocks_response() -> Result<String, String> {
     // pty_writer. Simulate a queued write without tcdrain (e.g. another
     // write_to_pane_id_without_preprocessing call ahead in the queue).
     let render_output = vec![b'X'; 64 * 1024]; // 64KB of data
-    tx.send((render_output, false)).map_err(|e| format!("send render: {}", e))?;
+    tx.send((render_output, false))
+        .map_err(|e| format!("send render: {}", e))?;
 
     // Small delay: simulate render cycle processing time
     std::thread::sleep(Duration::from_millis(33));
 
     // Then: APC response is queued — also skips tcdrain (the fix!)
-    tx.send((APC_OK.to_vec(), false)).map_err(|e| format!("send apc: {}", e))?;
+    tx.send((APC_OK.to_vec(), false))
+        .map_err(|e| format!("send apc: {}", e))?;
 
     drop(tx); // close channel so writer thread exits after processing
-    writer_handle.join().map_err(|_| "writer panic".to_string())?;
+    writer_handle
+        .join()
+        .map_err(|_| "writer panic".to_string())?;
 
     wait_child(pc.child, Duration::from_secs(3))
 }
@@ -601,10 +631,17 @@ fn test_zellij_render_write_then_response() -> Result<String, String> {
             let before = std::time::Instant::now();
             write(master_fd, &data).ok();
             if should_tcdrain {
-                unsafe { libc::tcdrain(master_fd); }
+                unsafe {
+                    libc::tcdrain(master_fd);
+                }
             }
             let elapsed = before.elapsed();
-            eprintln!("    writer: {} bytes, tcdrain={}, took {:?}", data.len(), should_tcdrain, elapsed);
+            eprintln!(
+                "    writer: {} bytes, tcdrain={}, took {:?}",
+                data.len(),
+                should_tcdrain,
+                elapsed
+            );
         }
     });
 
@@ -627,7 +664,8 @@ fn test_zellij_render_write_then_response() -> Result<String, String> {
         // pty_writer. Simulate other writes that may be queued (e.g.
         // write_to_pane_id_without_preprocessing) — these skip tcdrain.
         let other_output = vec![b'Y'; 16 * 1024]; // 16KB per frame
-        tx.send((other_output, false)).map_err(|e| format!("send render: {}", e))?;
+        tx.send((other_output, false))
+            .map_err(|e| format!("send render: {}", e))?;
 
         if scan_for_final_kgp_chunk(data) {
             found_final = true;
@@ -642,10 +680,13 @@ fn test_zellij_render_write_then_response() -> Result<String, String> {
 
     // Now queue the APC response — skips tcdrain (the fix!)
     std::thread::sleep(Duration::from_millis(33)); // render cycle
-    tx.send((APC_OK.to_vec(), false)).map_err(|e| format!("send apc: {}", e))?;
+    tx.send((APC_OK.to_vec(), false))
+        .map_err(|e| format!("send apc: {}", e))?;
 
     drop(tx);
-    writer_handle.join().map_err(|_| "writer panic".to_string())?;
+    writer_handle
+        .join()
+        .map_err(|_| "writer panic".to_string())?;
 
     wait_child(pc.child, Duration::from_secs(3))
 }
@@ -661,13 +702,13 @@ async fn run_child() {
         "await_response" => {
             // Simply wait for APC response
             child_await_response().await;
-        }
+        },
         "write_final_chunk_then_await" => {
             // Write a single final chunk (m=0), then await response
             child_write_stdout(b"\x1b_Gf=32,i=1,s=1,v=1,m=0,a=t;AAAA\x1b\\");
             tokio::time::sleep(Duration::from_millis(10)).await;
             child_await_response().await;
-        }
+        },
         "write_three_chunks_then_await" => {
             // Write 3 chunks: m=1, m=1, m=0
             child_write_stdout(b"\x1b_Gf=32,i=1,s=1,v=1,m=1,a=t;AAAA\x1b\\");
@@ -677,7 +718,7 @@ async fn run_child() {
             child_write_stdout(b"\x1b_Gm=0;CCCC\x1b\\");
             tokio::time::sleep(Duration::from_millis(10)).await;
             child_await_response().await;
-        }
+        },
         "write_chunks_slowly_then_await" => {
             // Write chunks with larger delays (simulating real image data)
             child_write_stdout(b"\x1b_Gf=32,i=1,s=1,v=1,m=1,a=t;AAAA\x1b\\");
@@ -687,7 +728,7 @@ async fn run_child() {
             child_write_stdout(b"\x1b_Gm=0;CCCC\x1b\\");
             tokio::time::sleep(Duration::from_millis(10)).await;
             child_await_response().await;
-        }
+        },
         "write_large_output_then_chunk_then_await" => {
             // Write ~64KB of regular terminal output first
             let line = "X".repeat(80) + "\r\n";
@@ -699,11 +740,11 @@ async fn run_child() {
             child_write_stdout(b"\x1b_Gf=32,i=1,s=1,v=1,m=0,a=t;AAAA\x1b\\");
             tokio::time::sleep(Duration::from_millis(10)).await;
             child_await_response().await;
-        }
+        },
         _ => {
             eprintln!("unknown child test: {}", test_name);
             std::process::exit(2);
-        }
+        },
     }
 }
 
@@ -723,15 +764,15 @@ async fn child_await_response() {
         Ok(Ok(buf)) => {
             eprintln!("OK: received APC payload: '{}'", buf);
             std::process::exit(0);
-        }
+        },
         Ok(Err(e)) => {
             eprintln!("ERROR: {}", e);
             std::process::exit(1);
-        }
+        },
         Err(_) => {
             eprintln!("TIMEOUT: no APC response received within 1s");
             std::process::exit(1);
-        }
+        },
     }
 }
 
@@ -776,8 +817,8 @@ async fn read_apc_response() -> Result<String, String> {
                 if let KeyCode::Char(c) = code {
                     buf.push(c);
                 }
-            }
-            _ => {}
+            },
+            _ => {},
         }
     }
 }

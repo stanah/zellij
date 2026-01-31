@@ -1,5 +1,5 @@
 use crate::output::{CharacterChunk, SixelImageChunk};
-use crate::panes::kitty::{KittyImageChunk, ApcPreScanner, ApcScanEvent};
+use crate::panes::kitty::{ApcPreScanner, ApcScanEvent, KittyImageChunk};
 use crate::panes::sixel::SixelImageStore;
 use crate::panes::LinkHandler;
 use crate::panes::{
@@ -325,7 +325,14 @@ impl Pane for TerminalPane {
     fn render(
         &mut self,
         _client_id: Option<ClientId>,
-    ) -> Result<Option<(Vec<CharacterChunk>, Option<String>, Vec<SixelImageChunk>, Vec<KittyImageChunk>)>> {
+    ) -> Result<
+        Option<(
+            Vec<CharacterChunk>,
+            Option<String>,
+            Vec<SixelImageChunk>,
+            Vec<KittyImageChunk>,
+        )>,
+    > {
         if self.should_render() {
             let content_x = self.get_content_x();
             let content_y = self.get_content_y();
