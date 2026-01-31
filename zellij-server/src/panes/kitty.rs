@@ -291,6 +291,9 @@ pub struct KittyImageGrid {
     mode: KgpMode,
     /// Pending chunked transfer image ID (to resolve continuation chunks without explicit ID).
     pending_transfer_id: Option<u32>,
+    /// Quiet (q=) value from the first chunk of a pending transfer (passthrough mode).
+    /// Used to determine whether to send OK response on the final chunk.
+    pending_transfer_quiet: Option<u8>,
     /// Auto-assigned image ID counter (for images without explicit ID).
     next_auto_image_id: u32,
     /// Queue of KGP chunks to forward to the outer terminal during the next render.
@@ -551,8 +554,11 @@ impl KittyImageGrid {
         self.forward_payload(raw_payload, cursor_cell_x, cursor_cell_y);
 
         if more == 1 {
-            // Intermediate chunk - track pending transfer ID, no response yet
+            // Intermediate chunk - track pending transfer ID and quiet from first chunk
             self.pending_transfer_id = Some(image_id);
+            if cmd.params.quiet.is_some() {
+                self.pending_transfer_quiet = cmd.params.quiet;
+            }
             return None;
         }
 
@@ -567,8 +573,11 @@ impl KittyImageGrid {
             });
         }
 
-        // Respond to the child process for the final chunk
-        let quiet = cmd.params.quiet.unwrap_or(0);
+        // Respond to the child process for the final chunk.
+        // Use quiet from this chunk, or fall back to the first chunk's quiet value.
+        let quiet = cmd.params.quiet
+            .or(self.pending_transfer_quiet.take())
+            .unwrap_or(0);
         if quiet < 1 {
             Self::build_ok_response_with_id(image_id)
         } else {
@@ -1878,5 +1887,122 @@ mod tests {
         let resp_str = std::str::from_utf8(&resp_bytes).unwrap();
         assert!(resp_str.contains("i=50"), "Response should echo i=50: {}", resp_str);
         assert!(resp_str.contains("OK"), "No-data query should be OK: {}", resp_str);
+    }
+
+    // ── E2E tests: ApcPreScanner → parse → handle_command ──────────────────
+
+    /// Simulate kittage's exact byte pattern for a multi-chunk image transfer:
+    ///   Chunk 1: ESC_G a=T,f=100,s=64,v=64,i=1,q=0,m=1;<base64> ESC\
+    ///   Chunk 2: ESC_G m=1;<base64> ESC\
+    ///   Chunk 3: ESC_G m=0;<base64> ESC\
+    /// After the final chunk, kittage expects: ESC_G i=1;OK ESC\
+    #[test]
+    fn test_e2e_kittage_multi_chunk_transfer() {
+        let mut scanner = ApcPreScanner::new();
+        let mut grid = KittyImageGrid::new();
+
+        // Chunk 1: first chunk with full params (like kittage sends)
+        let chunk1_bytes = b"\x1b_Ga=T,f=100,s=64,v=64,i=1,q=0,m=1;AAAAAAAAAA\x1b\\";
+        let events1 = scanner.scan(chunk1_bytes);
+        let payloads1 = collect_payloads(&events1);
+        assert_eq!(payloads1.len(), 1, "Should extract one KGP payload from chunk 1");
+
+        let cmd1 = parse_kgp_payload(&payloads1[0]);
+        assert_eq!(cmd1.params.action, Some(b'T'));
+        assert_eq!(cmd1.params.image_id, Some(1));
+        assert_eq!(cmd1.params.quiet, Some(0));
+        assert_eq!(cmd1.params.more, Some(1));
+        let resp1 = grid.handle_command(cmd1, &payloads1[0], 0, 0);
+        assert!(resp1.is_none(), "Intermediate chunk should not generate response");
+
+        // Chunk 2: continuation chunk (only m=1)
+        let chunk2_bytes = b"\x1b_Gm=1;BBBBBBBBBB\x1b\\";
+        let events2 = scanner.scan(chunk2_bytes);
+        let payloads2 = collect_payloads(&events2);
+        assert_eq!(payloads2.len(), 1);
+
+        let cmd2 = parse_kgp_payload(&payloads2[0]);
+        assert!(cmd2.params.action.is_none(), "Continuation chunk has no action");
+        assert!(cmd2.params.image_id.is_none(), "Continuation chunk has no image_id");
+        assert!(cmd2.params.quiet.is_none(), "Continuation chunk has no quiet");
+        assert_eq!(cmd2.params.more, Some(1));
+        let resp2 = grid.handle_command(cmd2, &payloads2[0], 0, 0);
+        assert!(resp2.is_none(), "Intermediate chunk should not generate response");
+
+        // Chunk 3: final chunk (m=0, no other params)
+        let chunk3_bytes = b"\x1b_Gm=0;CCCCCC\x1b\\";
+        let events3 = scanner.scan(chunk3_bytes);
+        let payloads3 = collect_payloads(&events3);
+        assert_eq!(payloads3.len(), 1);
+
+        let cmd3 = parse_kgp_payload(&payloads3[0]);
+        assert!(cmd3.params.action.is_none(), "Final continuation chunk has no action");
+        assert!(cmd3.params.image_id.is_none(), "Final continuation chunk has no image_id");
+        assert!(cmd3.params.quiet.is_none(), "Final continuation chunk has no quiet");
+        assert_eq!(cmd3.params.more, Some(0));
+        let resp3 = grid.handle_command(cmd3, &payloads3[0], 0, 0);
+
+        // This is the key assertion: the final chunk MUST produce a response
+        assert!(resp3.is_some(), "Final chunk MUST generate a response for kittage");
+        let resp_bytes = resp3.unwrap();
+        let resp_str = std::str::from_utf8(&resp_bytes).unwrap();
+        assert!(resp_str.starts_with("\x1b_G"), "Response must start with ESC_G");
+        assert!(resp_str.ends_with("\x1b\\"), "Response must end with ESC\\");
+        assert!(resp_str.contains("i=1"), "Response must contain the image ID: {}", resp_str);
+        assert!(resp_str.contains("OK"), "Response must contain OK: {}", resp_str);
+    }
+
+    /// Test that when the first chunk specifies q=1 (ErrorsOnly), the final
+    /// continuation chunk (which has no q=) should respect the first chunk's
+    /// quiet setting and NOT send an OK response.
+    /// This tests the hypothesis that quiet should be inherited from the first chunk.
+    #[test]
+    fn test_e2e_quiet_from_first_chunk_preserved() {
+        let mut scanner = ApcPreScanner::new();
+        let mut grid = KittyImageGrid::new();
+
+        // First chunk with q=1 (errors only - no OK response expected)
+        let chunk1 = b"\x1b_Ga=T,f=100,i=5,q=1,m=1;AAAA\x1b\\";
+        let events1 = scanner.scan(chunk1);
+        let payloads1 = collect_payloads(&events1);
+        let cmd1 = parse_kgp_payload(&payloads1[0]);
+        assert_eq!(cmd1.params.quiet, Some(1));
+        grid.handle_command(cmd1, &payloads1[0], 0, 0);
+
+        // Final chunk (no q= param)
+        let chunk2 = b"\x1b_Gm=0;BBBB\x1b\\";
+        let events2 = scanner.scan(chunk2);
+        let payloads2 = collect_payloads(&events2);
+        let cmd2 = parse_kgp_payload(&payloads2[0]);
+        assert!(cmd2.params.quiet.is_none());
+        let resp = grid.handle_command(cmd2, &payloads2[0], 0, 0);
+
+        // BUG: Currently, quiet=None on final chunk → unwrap_or(0) → generates OK response.
+        // But the first chunk said q=1 (errors only), so OK should NOT be sent.
+        // This test documents the expected behavior after the fix.
+        assert!(
+            resp.is_none(),
+            "When first chunk has q=1, final chunk should NOT generate OK response. Got: {:?}",
+            resp.map(|r| String::from_utf8_lossy(&r).to_string())
+        );
+    }
+
+    /// Test that single-chunk transfer (no continuation) with q=0 still works.
+    #[test]
+    fn test_e2e_single_chunk_with_quiet_zero() {
+        let mut scanner = ApcPreScanner::new();
+        let mut grid = KittyImageGrid::new();
+
+        let chunk = b"\x1b_Ga=T,f=100,i=10,q=0;AAAA\x1b\\";
+        let events = scanner.scan(chunk);
+        let payloads = collect_payloads(&events);
+        let cmd = parse_kgp_payload(&payloads[0]);
+        let resp = grid.handle_command(cmd, &payloads[0], 0, 0);
+
+        assert!(resp.is_some(), "Single chunk with q=0 must generate response");
+        let resp_bytes = resp.unwrap();
+        let resp_str = std::str::from_utf8(&resp_bytes).unwrap();
+        assert!(resp_str.contains("i=10"));
+        assert!(resp_str.contains("OK"));
     }
 }
